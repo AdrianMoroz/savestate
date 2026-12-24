@@ -11,7 +11,10 @@ x-app: &app
   pids_limit: 128
 services:
   db:
-    image: postgres:17-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+    image: "${OBS_DB_IMAGE:-preservation-observatory-postgres:17.12}"
+    build: {context: ., dockerfile: Dockerfile.postgres}
+    user: "70:70"
+    cap_drop: [ALL]
     environment:
       POSTGRES_DB: observatory
       POSTGRES_USER: observatory_admin
@@ -19,7 +22,7 @@ services:
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Set a unique hexadecimal reader password}
       PUBLISHER_DB_PASSWORD: ${PUBLISHER_DB_PASSWORD:?Set a unique hexadecimal publisher password}
     volumes:
-      - pgdata_v04:/var/lib/postgresql/data
+      - pgdata_v05_alpine:/var/lib/postgresql/data
       - ./deploy/bootstrap-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U observatory_admin -d observatory"]
@@ -76,4 +79,4 @@ networks:
     internal: true
   edge:
 volumes:
-  pgdata_v04:
+  pgdata_v05_alpine:

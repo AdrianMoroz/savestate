@@ -21,11 +21,11 @@
   rate/concurrent connection limits. No untrusted X-Forwarded-For is used for limits.
   No query strings in Rust trace spans; proxy access logs off in template.
 - Docker read-only non-root application containers, dropped capabilities, limited
-  resources, private DB, separate random credentials. The DB must be writable and its
-  default image initialization privileges are retained.
+  resources, private DB, separate random credentials. The database uses a writable
+  data volume and the hardened candidate runs without root privileges.
 - Automated dependency and image scan configuration. npm and Rust lockfiles pinned;
-  upstream container tags and GitHub action major-version tags should be digest/SHA
-  pinned in a production release following provenance review. CI scans still pending.
+  upstream base images and GitHub Actions are digest/SHA pinned. CI must pass on
+  the exact release candidate.
 
 ## Verified locally (22 December 2026)
 - Rust API tests exercise SQL/XSS-like input, URL and schema rejection, request limits,
@@ -64,3 +64,48 @@ are pinned; dependency audits run locally and image scan/Compose tests are confi
 in CI. A local Docker daemon was blocked by the environment's Unix socket restriction,
 so Docker image scanning, full Compose lifecycle and ARM64 build are outstanding.
 The Nginx/HTTPS and external DAST tests remain outstanding.
+
+## Public repository hardening
+
+- Keep personal email addresses out of commit metadata by using the GitHub
+  account's verified noreply address. Changing email preferences does not remove
+  earlier commits. Coordinate a history rewrite separately if needed.
+- Never commit actual credentials, private keys, local deployment overrides,
+  Terraform state, database files, or backups. `scripts/check-public-files.py`
+  validates the Git index, including empty password fields in `.env.example`.
+  Gitleaks runs in CI with comments, summaries and report uploads disabled.
+  Treat detected credentials as compromised: revoke/rotate them before cleanup.
+- Dependabot checks Rust, npm, Docker, Docker Compose and GitHub Actions weekly.
+  Review updates rather than automatically merging them.
+- Enable GitHub native push protection, secret scanning and private vulnerability
+  reporting in repository settings, and protect the main branch with required
+  checks. These settings are separate from the version-controlled workflows.
+  If private vulnerability reporting is enabled, use the repository's Security
+  tab to report confidentially; do not post exploit details in public issues.
+- Container readiness polling tolerates transient startup connection resets.
+  CI logs only fixed startup stage markers and container state/exit/OOM counts
+  to assist diagnosis without dumping environment values or arbitrary logs.
+  Image scans are attempted independently of smoke-test success once images build.
+  A failed smoke test or scan still prevents publishing a deployment artifact.
+  A clean end-to-end CI run and staging deployment are required before launch.
+
+
+## Runtime hardening and SBOM coverage (candidate)
+
+The Scratch runtime contains the compiled static PIE executable, frontend, CA bundle
+and build provenance. cargo-auditable embeds Rust crate inventory in the executable;
+CI requires Trivy's CycloneDX inventory to contain expected Cargo components. npm
+produces a separate production-dependency inventory from its lockfile. Existing
+OSV and npm audits remain enabled. The exact bundled musl/CRT files are recorded by
+hash and Rust toolchain version; these records do not constitute a complete native
+library inventory or automatic musl vulnerability assessment. A passing scan is not
+proof that every component is free of vulnerabilities.
+
+The Alpine database image upgrades installed packages through signed Alpine
+repositories and starts as UID/GID 70 with no Linux capabilities. The upstream
+gosu executable is removed from the merged filesystem; it may still be present in
+its original immutable layer. A fresh named data volume avoids silent ownership
+or locale changes. Existing database installations require an explicit backup and
+logical restore. Both images are scanned and packaged together, so deployment
+does not pull a different untested database image. Package updates are resolved at
+build time; the SBOM and image IDs describe each actual CI build.

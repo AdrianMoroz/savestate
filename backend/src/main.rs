@@ -76,14 +76,18 @@ async fn main() -> Result<()> {
             );
         }
         "serve" => {
+            tracing::info!("startup: loading catalogue");
             let (catalog, mode) = if demo {
                 (Catalog::from_dir(&dataset)?, "demo")
             } else {
                 let url = env::var("DATABASE_URL")
                     .context("DATABASE_URL required; use serve --demo for bundled data")?;
-                let pool = db::connect(&url).await?;
-                db::assert_role(&pool, "observatory_read").await?;
-                let c = db::load_active(&pool).await?;
+                tracing::info!("startup: connecting reader");
+                let pool = db::connect(&url).await.map_err(|_| anyhow::anyhow!("startup: reader connection failed"))?;
+                tracing::info!("startup: checking reader role");
+                db::assert_role(&pool, "observatory_read").await.map_err(|_| anyhow::anyhow!("startup: reader role validation failed"))?;
+                tracing::info!("startup: loading active publication");
+                let c = db::load_active(&pool).await.map_err(|_| anyhow::anyhow!("startup: active publication validation failed"))?;
                 pool.close().await;
                 (c, "postgresql")
             };
@@ -94,7 +98,8 @@ async fn main() -> Result<()> {
                 None
             };
             let bind = env::var("BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into());
-            let listener = TcpListener::bind(&bind).await?;
+            tracing::info!("startup: binding HTTP listener");
+            let listener = TcpListener::bind(&bind).await.map_err(|_| anyhow::anyhow!("startup: HTTP listener bind failed"))?;
             tracing::info!(address=%listener.local_addr()?,mode,records=catalog.entries.len(),revision=catalog.revision,"observatory ready");
             axum::serve(
                 listener,
