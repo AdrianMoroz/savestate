@@ -55,10 +55,16 @@ jobs:
           test -n "$dbimage"
           docker save "$dbimage" -o artifacts/db-image.tar
           scanner=aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
+          scan_failed=0
           for image in app db; do
-            docker run --rm -v "$PWD/artifacts:/scan:ro" "$scanner" image --input "/scan/$image-image.tar" --exit-code 1 --severity HIGH,CRITICAL
+            echo "Scanning $image image"
+            if ! docker run --rm -v "$PWD/artifacts:/scan:ro" "$scanner" image --input "/scan/$image-image.tar" --exit-code 1 --severity HIGH,CRITICAL; then
+              echo "::error::$image image scan failed or reported high/critical findings"
+              scan_failed=1
+            fi
           done
           rm artifacts/*-image.tar
+          exit "$scan_failed"
       - name: Package verified image and deployment manifest
         if: github.event_name == 'workflow_dispatch' && inputs.package
         run: sh scripts/package-image.sh
