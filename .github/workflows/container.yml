@@ -20,20 +20,23 @@ jobs:
     runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: frontend/.node-version
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Build image, start disposable stack
+      - name: Build images
+        id: build
         run: |
           python3 scripts/init-env.py
           docker compose config --quiet
           docker compose pull db
           docker compose build app
+      - name: Start disposable stack and smoke test
+        run: |
           docker compose up --no-build -d
           python3 scripts/compose-smoke.py
       - name: Test real browser against PostgreSQL-backed Compose application
@@ -43,11 +46,13 @@ jobs:
           npx playwright install --with-deps chromium
           npm run test:e2e
       - name: Scan application and PostgreSQL images
+        if: always() && steps.build.outcome == 'success'
         run: |
           set -eu
           mkdir -p artifacts
           docker save preservation-observatory:0.5 -o artifacts/app-image.tar
-          dbimage=$(docker compose images -q db)
+          dbimage=$(docker compose config --images | grep "^postgres:" | head -n 1)
+          test -n "$dbimage"
           docker save "$dbimage" -o artifacts/db-image.tar
           scanner=aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
           for image in app db; do
@@ -57,24 +62,23 @@ jobs:
       - name: Package verified image and deployment manifest
         if: github.event_name == 'workflow_dispatch' && inputs.package
         run: sh scripts/package-image.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch' && inputs.package
         with:
           name: observatory-v0.5-${{ inputs.architecture }}
           path: artifacts/observatory-v0.5-*/
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: failure()
-        with:
-          name: browser-test-report
-          path: |
-            frontend/playwright-report/
-            frontend/test-results/
-          if-no-files-found: ignore
-          retention-days: 7
       - name: Diagnostics and cleanup (disposable runner only)
         if: always()
         run: |
           docker compose ps -a || true
+          for service in app db migrate publisher; do
+            cid=$(docker compose ps -aq "$service")
+            if [ -n "$cid" ]; then
+              docker inspect --format 'state={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restarts={{.RestartCount}}' "$cid" || true
+            fi
+          done
+          # Never print arbitrary application logs or container environment values.
+          docker compose logs --no-color app 2>&1 | grep -Eo 'startup: (loading catalogue|connecting reader|checking reader role|loading active publication|binding HTTP listener|reader connection failed|reader role validation failed|active publication validation failed|HTTP listener bind failed)' | tail -n 30 || true
           docker compose down -v || true
