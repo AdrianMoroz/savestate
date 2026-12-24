@@ -1,0 +1,114 @@
+name: Runtime image feasibility study
+on:
+  push:
+    branches: [security/image-study]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: scratch
+            database: postgres:17.12-alpine3.25
+          - variant: distroless
+            database: postgres:17.12-trixie
+    env:
+      OBS_IMAGE: preservation-observatory:study
+      COMPOSE_FILE: compose.yaml:compose.study.yaml
+      COMPOSE_PROJECT_NAME: savestate-image-study
+      VARIANT: ${{ matrix.variant }}
+      DB_CANDIDATE: ${{ matrix.database }}
+      SCANNER: aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        id: checkout
+        with:
+          persist-credentials: false
+      - name: Resolve database candidate and record provenance
+        id: db
+        run: |
+          set -euo pipefail
+          docker pull "$DB_CANDIDATE"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$DB_CANDIDATE")
+          test -n "$digest"
+          echo "Database image: $digest"
+          echo "DB_STUDY_REF=$digest" >> "$GITHUB_ENV"
+          printf 'services:\n  db:\n    image: "%s"\n' "$digest" > compose.study.yaml
+          docker image inspect --format 'Database size_bytes={{.Size}}' "$digest"
+      - name: Build runtime candidate
+        id: app
+        if: always() && steps.checkout.outcome == 'success'
+        run: |
+          set -euo pipefail
+          if [ "$VARIANT" = distroless ]; then
+            docker pull gcr.io/distroless/cc-debian13:nonroot
+            export RUNTIME_REF=$(docker image inspect --format '{{index .RepoDigests 0}}' gcr.io/distroless/cc-debian13:nonroot)
+            echo "Runtime base: $RUNTIME_REF"
+          fi
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          original = Path("Dockerfile").read_text()
+          start = original.index("FROM debian:bookworm-slim@")
+          end = original.index("\n", start)
+          variant = os.environ["VARIANT"]
+          if variant == "scratch":
+              original = original[:start] + "FROM scratch" + original[end:]
+              build = """RUN apt-get update && apt-get install -y --no-install-recommends musl-tools binutils && rm -rf /var/lib/apt/lists/*
+          RUN rustup target add x86_64-unknown-linux-musl
+          RUN dpkg-query -W musl musl-dev musl-tools && rustc --version
+          RUN CC_x86_64_unknown_linux_musl=musl-gcc CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target x86_64-unknown-linux-musl
+          RUN readelf -l /build/target/x86_64-unknown-linux-musl/release/preservation-observatory > /tmp/elf-program && readelf -d /build/target/x86_64-unknown-linux-musl/release/preservation-observatory > /tmp/elf-dynamic && ! grep -q INTERP /tmp/elf-program && ! grep -q NEEDED /tmp/elf-dynamic"""
+              assert original.count("RUN cargo build --release --locked") == 1
+              original = original.replace("RUN cargo build --release --locked", build)
+              original = original.replace("/build/target/release/", "/build/target/x86_64-unknown-linux-musl/release/")
+          else:
+              original = original[:start] + "FROM " + os.environ["RUNTIME_REF"] + original[end:]
+          Path("Dockerfile.study").write_text(original)
+          PY
+          docker build --progress=plain -f Dockerfile.study -t "$OBS_IMAGE" .
+          docker image inspect --format 'Application size_bytes={{.Size}} image_id={{.Id}}' "$OBS_IMAGE"
+      - name: Test disposable database and runtime
+        if: steps.db.outcome == 'success' && steps.app.outcome == 'success'
+        run: |
+          python3 scripts/init-env.py
+          docker compose config --quiet
+          docker compose up --no-build -d
+          python3 scripts/compose-smoke.py
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        if: success()
+        with:
+          node-version-file: frontend/.node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Browser regression tests
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+      - name: Scan application independently
+        if: always() && steps.app.outcome == 'success'
+        run: |
+          set -euo pipefail
+          scan_dir=$(mktemp -d "$RUNNER_TEMP/study-app.XXXXXX")
+          trap 'rm -rf "$scan_dir"' EXIT
+          docker save -o "$scan_dir/image.tar" "$OBS_IMAGE"
+          docker run --rm -v "$scan_dir:/scan:ro" "$SCANNER" image --input /scan/image.tar --exit-code 1 --severity HIGH,CRITICAL --scanners vuln,secret
+      - name: Scan database independently
+        if: always() && steps.db.outcome == 'success'
+        run: |
+          set -euo pipefail
+          scan_dir=$(mktemp -d "$RUNNER_TEMP/study-db.XXXXXX")
+          trap 'rm -rf "$scan_dir"' EXIT
+          docker save -o "$scan_dir/image.tar" "$DB_STUDY_REF"
+          docker run --rm -v "$scan_dir:/scan:ro" "$SCANNER" image --input /scan/image.tar --exit-code 1 --severity HIGH,CRITICAL --scanners vuln,secret
+      - name: Cleanup disposable runner
+        if: always()
+        run: |
+          docker compose ps -a || true
+          docker compose down -v || true
