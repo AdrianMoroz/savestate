@@ -34,10 +34,10 @@ Do not publish database ports, commit credentials or paste them into issue track
 Compose stores runtime credentials in service environments; administrators with Docker
 access can see them. For a managed production environment, migrate to a secret manager.
 
-The stack uses a NEW named volume `pgdata_v04` rather than silently reusing the v0.3
-superuser-based volume. It will seed the bundled snapshot. If you have existing custom
+The hardened Alpine stack uses a NEW named volume `pgdata_v05_alpine` rather than
+silently reusing a Debian volume with different ownership or locale settings. It will seed the bundled snapshot. If you have existing custom
 publications, back them up before upgrading and plan an explicit restore/migration.
-The v0.3 volume is not deleted. Never use `docker compose down -v` against valuable data.
+Existing volumes are not deleted or migrated automatically. Never use `docker compose down -v` against valuable data.
 
 Initialization creates dedicated logins, then a short-lived migrator runs schema changes.
 The publisher can insert immutable catalogue versions and update the active pointer,
@@ -48,7 +48,9 @@ after loading the immutable active snapshot. It needs a restart after a successf
 The public service is bound to host loopback only. PostgreSQL uses a private network
 and has no public port. The Compose app containers run as a non-root user, drop Linux
 capabilities, use read-only filesystems, and have bounded RAM, CPU and process counts.
-The DB retains its normal image startup privileges and a writable data volume.
+The DB starts directly as the unprivileged PostgreSQL user (UID/GID 70), drops all
+capabilities, and retains a writable data volume. Its patched Alpine image removes
+the unused privilege-switching executable from the runtime filesystem.
 The default memory limits are initial estimates; build and run on a sufficiently sized
 machine and measure. Image build itself may need considerably more memory.
 
@@ -91,6 +93,10 @@ staging export filesystem itself is not a transaction; don't run two exports con
 ## Security and deployment
 
 Read [SECURITY.md](SECURITY.md) for threat model, test results and outstanding work.
+The application uses a static musl Scratch image with auditable Rust dependency
+metadata, and CI generates separate application, PostgreSQL and frontend CycloneDX
+SBOMs plus Rust toolchain provenance. These inventories supplement, not replace,
+source dependency audits and runtime tests.
 The API has process-wide token-bucket limits (120-request burst, 60/s sustained;
 download burst 8, 2/s sustained), 24 concurrent request-handler slots, request URI
 and query bounds, body rejection, handler timeouts and a pre-serialized catalogue

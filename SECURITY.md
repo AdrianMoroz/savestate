@@ -21,11 +21,11 @@
   rate/concurrent connection limits. No untrusted X-Forwarded-For is used for limits.
   No query strings in Rust trace spans; proxy access logs off in template.
 - Docker read-only non-root application containers, dropped capabilities, limited
-  resources, private DB, separate random credentials. The DB must be writable and its
-  default image initialization privileges are retained.
+  resources, private DB, separate random credentials. The database uses a writable
+  data volume and the hardened candidate runs without root privileges.
 - Automated dependency and image scan configuration. npm and Rust lockfiles pinned;
-  upstream container tags and GitHub action major-version tags should be digest/SHA
-  pinned in a production release following provenance review. CI scans still pending.
+  upstream base images and GitHub Actions are digest/SHA pinned. CI must pass on
+  the exact release candidate.
 
 ## Verified locally (22 December 2026)
 - Rust API tests exercise SQL/XSS-like input, URL and schema rejection, request limits,
@@ -88,3 +88,24 @@ The Nginx/HTTPS and external DAST tests remain outstanding.
   Image scans are attempted independently of smoke-test success once images build.
   A failed smoke test or scan still prevents publishing a deployment artifact.
   A clean end-to-end CI run and staging deployment are required before launch.
+
+
+## Runtime hardening and SBOM coverage (candidate)
+
+The Scratch runtime contains the compiled static PIE executable, frontend, CA bundle
+and build provenance. cargo-auditable embeds Rust crate inventory in the executable;
+CI requires Trivy's CycloneDX inventory to contain expected Cargo components. npm
+produces a separate production-dependency inventory from its lockfile. Existing
+OSV and npm audits remain enabled. The exact bundled musl/CRT files are recorded by
+hash and Rust toolchain version; these records do not constitute a complete native
+library inventory or automatic musl vulnerability assessment. A passing scan is not
+proof that every component is free of vulnerabilities.
+
+The Alpine database image upgrades installed packages through signed Alpine
+repositories and starts as UID/GID 70 with no Linux capabilities. The upstream
+gosu executable is removed from the merged filesystem; it may still be present in
+its original immutable layer. A fresh named data volume avoids silent ownership
+or locale changes. Existing database installations require an explicit backup and
+logical restore. Both images are scanned and packaged together, so deployment
+does not pull a different untested database image. Package updates are resolved at
+build time; the SBOM and image IDs describe each actual CI build.

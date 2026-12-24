@@ -1,0 +1,10 @@
+# Verified upstream Alpine candidate, PostgreSQL 17.12.
+FROM postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+USER root
+# Use signed Alpine repositories; actual versions are recorded in the image SBOM.
+# gosu remains in the upstream layer but is removed from the runtime filesystem.
+RUN apk upgrade --no-cache && rm /usr/local/bin/gosu \
+    && install -d -m 0700 -o postgres -g postgres "$PGDATA" \
+    && install -d -m 3777 -o postgres -g postgres /run/postgresql
+# Never require the entrypoint's root-to-postgres privilege transition.
+USER 70:70
