@@ -1,0 +1,79 @@
+name: preservation-observatory
+x-app: &app
+  image: "${OBS_IMAGE:-preservation-observatory:0.5}"
+  build: .
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=32m,noexec,nosuid,nodev"]
+  mem_limit: 384m
+  cpus: 1.0
+  pids_limit: 128
+services:
+  db:
+    image: postgres:17-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+    environment:
+      POSTGRES_DB: observatory
+      POSTGRES_USER: observatory_admin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a unique hexadecimal admin password}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Set a unique hexadecimal reader password}
+      PUBLISHER_DB_PASSWORD: ${PUBLISHER_DB_PASSWORD:?Set a unique hexadecimal publisher password}
+    volumes:
+      - pgdata_v04:/var/lib/postgresql/data
+      - ./deploy/bootstrap-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U observatory_admin -d observatory"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: 1.0
+    pids_limit: 128
+    security_opt: ["no-new-privileges:true"]
+    networks: [private]
+  migrate:
+    <<: *app
+    command: ["migrate"]
+    environment:
+      DATABASE_URL: postgresql://observatory_admin:${POSTGRES_PASSWORD:?Set admin password}@db:5432/observatory?sslmode=disable
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    networks: [private]
+  publisher:
+    <<: *app
+    command: ["publish"]
+    environment:
+      DATABASE_URL: postgresql://observatory_publisher:${PUBLISHER_DB_PASSWORD:?Set publisher password}@db:5432/observatory?sslmode=disable
+    volumes:
+      - ./dataset:/dataset:ro
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+    networks: [private]
+  app:
+    <<: *app
+    command: ["serve"]
+    environment:
+      DATABASE_URL: postgresql://observatory_reader:${APP_DB_PASSWORD:?Set reader password}@db:5432/observatory?sslmode=disable
+    depends_on:
+      publisher:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${OBS_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/preservation-observatory", "healthcheck"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    networks: [private, edge]
+networks:
+  private:
+    internal: true
+  edge:
+volumes:
+  pgdata_v04:

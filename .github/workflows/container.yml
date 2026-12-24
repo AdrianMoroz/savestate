@@ -1,0 +1,80 @@
+name: Container integration
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      architecture:
+        description: Native Linux image architecture
+        type: choice
+        options: [amd64, arm64]
+        default: amd64
+      package:
+        description: Save a downloadable deployment bundle after tests and scans
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: frontend/.node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build image, start disposable stack
+        run: |
+          python3 scripts/init-env.py
+          docker compose config --quiet
+          docker compose pull db
+          docker compose build app
+          docker compose up --no-build -d
+          python3 scripts/compose-smoke.py
+      - name: Test real browser against PostgreSQL-backed Compose application
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+      - name: Scan application and PostgreSQL images
+        run: |
+          set -eu
+          mkdir -p artifacts
+          docker save preservation-observatory:0.5 -o artifacts/app-image.tar
+          dbimage=$(docker compose images -q db)
+          docker save "$dbimage" -o artifacts/db-image.tar
+          scanner=aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
+          for image in app db; do
+            docker run --rm -v "$PWD/artifacts:/scan:ro" "$scanner" image --input "/scan/$image-image.tar" --exit-code 1 --severity HIGH,CRITICAL
+          done
+          rm artifacts/*-image.tar
+      - name: Package verified image and deployment manifest
+        if: github.event_name == 'workflow_dispatch' && inputs.package
+        run: sh scripts/package-image.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'workflow_dispatch' && inputs.package
+        with:
+          name: observatory-v0.5-${{ inputs.architecture }}
+          path: artifacts/observatory-v0.5-*/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: browser-test-report
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Diagnostics and cleanup (disposable runner only)
+        if: always()
+        run: |
+          docker compose ps -a || true
+          docker compose down -v || true

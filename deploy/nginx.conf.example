@@ -1,0 +1,38 @@
+# Install into nginx http context (e.g. /etc/nginx/conf.d/observatory.conf).
+# Replace preservation.example.org and certificate paths with your actual domain.
+# Provision a valid certificate before enabling this HTTPS server. Run nginx -t.
+# Do NOT trust arbitrary X-Forwarded-For; $binary_remote_addr is the actual peer.
+limit_req_zone $binary_remote_addr zone=obs_per_ip:10m rate=10r/s;
+limit_req_zone $binary_remote_addr zone=obs_download_per_ip:10m rate=1r/s;
+limit_conn_zone $binary_remote_addr zone=obs_conn:10m;
+server {
+    listen 80;
+    server_name preservation.example.org;
+    return 308 https://preservation.example.org$request_uri;
+}
+server {
+    listen 443 ssl;
+    server_name preservation.example.org;
+    ssl_certificate /etc/letsencrypt/live/preservation.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/preservation.example.org/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+    client_max_body_size 1k;
+    client_header_timeout 10s;
+    client_body_timeout 10s;
+    send_timeout 15s;
+    limit_req_status 429;
+    limit_conn_status 429;
+    limit_conn obs_conn 8;
+    # Disable query-bearing access logs; optionally configure a minimized format.
+    access_log off;
+    location = /api/v1/download {
+        limit_req zone=obs_per_ip burst=20 nodelay;
+        limit_req zone=obs_download_per_ip burst=2 nodelay;
+        include /etc/nginx/observatory-proxy.inc;
+    }
+    location / {
+        limit_req zone=obs_per_ip burst=20 nodelay;
+        include /etc/nginx/observatory-proxy.inc;
+    }
+}

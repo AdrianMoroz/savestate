@@ -1,0 +1,22 @@
+{
+  "title": "PC-related preservation source records",
+  "record_count": 845,
+  "source": "Stop Killing Games Wiki — Dead game list",
+  "attribution": "Stop Killing Games Wiki contributors; source revision and history linked below.",
+  "source_url": "https://stopkillinggames.wiki.gg/wiki/Dead_game_list?oldid=969",
+  "source_history": "https://stopkillinggames.wiki.gg/wiki/Dead_game_list?action=history",
+  "license": "CC-BY-SA-4.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "changes": "Filtered platform text for PC/Windows, normalized whitespace and selected date/boolean values, added row IDs, provenance and explicit unknowns. No independent playability verification.",
+  "generated_from": {
+    "revision": 969,
+    "fetched_at": "2026-12-22T13:32:05.231009+00:00",
+    "sha256": "56cc935d4e70befb3cb5a9acd93c67e291d47a8a4e14e80023aa685fdefe00de",
+    "source_url": "https://stopkillinggames.wiki.gg/wiki/Dead_game_list",
+    "license": "CC-BY-SA-4.0",
+    "total": 1225,
+    "pc_count": 845
+  },
+  "wikidata_license": "CC0-1.0; only reviewed identity links may enter public records",
+  "warning": "Rows can describe multiple releases or only specific modes. Source state and dates may be stale, incorrect, or not specific to PC. No game files or artwork included."
+}

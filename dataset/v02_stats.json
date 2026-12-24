@@ -1,0 +1,30 @@
+{
+  "revision": 969,
+  "provisional_release_candidates": 845,
+  "identifier_hints": 78,
+  "rows_with_identifier_hints": 76,
+  "documented_observations": 10,
+  "profiles_with_documentary_evidence": 7,
+  "documented_release_variants": 8,
+  "hands_on_observations": 0,
+  "matching": {
+    "id": 1,
+    "revision": 969,
+    "method": "scope-alias-id-v2",
+    "baseline_id": 1,
+    "fetched_at": "2026-12-22T17:54:03.600035+00:00",
+    "sample_size": 100,
+    "query_hash": "096079cfacf6b0f031201be322d2f029b732269ba514db8289663209567bf696",
+    "unique": 76,
+    "ambiguous": 3,
+    "unmatched": 21,
+    "with_candidate": 79,
+    "baseline_with_candidate": 54,
+    "paired_baseline_titles": 100,
+    "paired_enhanced_with_candidate": 79,
+    "newly_matched_titles": 25,
+    "confirmed_identity_links": 4,
+    "steam_candidate_titles": 55,
+    "gog_candidate_titles": 1
+  }
+}
