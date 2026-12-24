@@ -10,7 +10,7 @@ on:
         options: [amd64, arm64]
         default: amd64
       package:
-        description: Save a downloadable deployment bundle after tests and scans
+        description: Save both verified images and SBOMs in a deployment bundle
         type: boolean
         default: false
 permissions:
@@ -33,11 +33,20 @@ jobs:
         run: |
           python3 scripts/init-env.py
           docker compose config --quiet
-          docker compose pull db
-          docker compose build app
+          docker compose build app db
+          docker run --rm --entrypoint /bin/sh preservation-observatory-postgres:17.12 -ec 'test "$(id -u)" = 70; test "$(id -g)" = 70; test ! -e /usr/local/bin/gosu; test -w "$PGDATA"; test -w /run/postgresql; postgres --version'
+          docker image inspect --format 'size_bytes={{.Size}} image_id={{.Id}}' preservation-observatory:0.5 preservation-observatory-postgres:17.12
       - name: Start disposable stack and smoke test
         run: |
           docker compose up --no-build -d
+          python3 scripts/compose-smoke.py
+          docker compose exec -T db sh -ec 'test "$(id -u)" = 70; test ! -e /usr/local/bin/gosu; test "$(grep "^Uid:" /proc/1/status | tr -s "[:blank:]" " " | cut -d " " -f2)" = 70'
+          docker compose restart db
+          for i in $(seq 1 30); do
+            if docker compose exec -T db pg_isready -h 127.0.0.1 -U observatory_admin -d observatory; then break; fi
+            sleep 2
+          done
+          docker compose exec -T db pg_isready -h 127.0.0.1 -U observatory_admin -d observatory
           python3 scripts/compose-smoke.py
       - name: Test real browser against PostgreSQL-backed Compose application
         working-directory: frontend
@@ -45,26 +54,61 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           npm run test:e2e
-      - name: Scan application and PostgreSQL images
+      - name: Generate SBOMs and scan both images
         if: always() && steps.build.outcome == 'success'
         run: |
-          set -eu
-          mkdir -p artifacts
-          docker save preservation-observatory:0.5 -o artifacts/app-image.tar
-          dbimage=$(docker compose config --images | grep "^postgres:" | head -n 1)
-          test -n "$dbimage"
-          docker save "$dbimage" -o artifacts/db-image.tar
+          set -euo pipefail
+          mkdir -p artifacts/sbom
+          scan_dir=$(mktemp -d "$RUNNER_TEMP/savestate-scan.XXXXXX")
+          trap 'rm -rf "$scan_dir"' EXIT
           scanner=aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c
           scan_failed=0
           for image in app db; do
-            echo "Scanning $image image"
-            if ! docker run --rm -v "$PWD/artifacts:/scan:ro" "$scanner" image --input "/scan/$image-image.tar" --exit-code 1 --severity HIGH,CRITICAL; then
-              echo "::error::$image image scan failed or reported high/critical findings"
+            if [ "$image" = app ]; then ref=preservation-observatory:0.5; else ref=preservation-observatory-postgres:17.12; fi
+            docker save "$ref" -o "$scan_dir/$image.tar"
+            docker image inspect --format '{{.Id}} {{.Architecture}}' "$ref" > "artifacts/sbom/$image-image-id.txt"
+            if ! docker run --rm -v "$scan_dir:/scan:ro" -v "$PWD/artifacts/sbom:/out" "$scanner" image --input "/scan/$image.tar" --format cyclonedx --output "/out/$image.cdx.json"; then
+              echo "::error::$image SBOM generation failed"
               scan_failed=1
             fi
+            if ! docker run --rm -v "$scan_dir:/scan:ro" "$scanner" image --input "/scan/$image.tar" --exit-code 1 --severity HIGH,CRITICAL --scanners vuln,secret; then
+              echo "::error::$image scan failed or reported high/critical findings"
+              scan_failed=1
+            fi
+            rm "$scan_dir/$image.tar"
           done
-          rm artifacts/*-image.tar
+          cid=$(docker create preservation-observatory:0.5)
+          docker cp "$cid:/app/runtime-provenance.txt" artifacts/sbom/runtime-provenance.txt
+          docker rm "$cid"
+          (cd frontend && npm sbom --sbom-format cyclonedx --package-lock-only --omit dev) > artifacts/sbom/frontend.cdx.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          base = Path("artifacts/sbom")
+          expected = {
+              "app": ("pkg:cargo/", {"axum", "tokio", "serde", "sqlx"}),
+              "db": ("pkg:apk/", {"busybox", "musl"}),
+              "frontend": ("pkg:npm/", {"react", "react-dom"}),
+          }
+          for kind, (prefix, required) in expected.items():
+              doc = json.loads((base / f"{kind}.cdx.json").read_text())
+              assert doc["bomFormat"] == "CycloneDX"
+              components = doc["components"]
+              names = {c["name"] for c in components if c.get("purl", "").startswith(prefix) and c.get("version")}
+              missing = required - names
+              if missing:
+                  raise SystemExit(f"{kind}: missing expected inventory components: {sorted(missing)}")
+              print(f"{kind}: {len(components)} components, {len(names)} matching package names; expected components present")
+          PY
           exit "$scan_failed"
+      - name: Upload component inventories
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.build.outcome == 'success'
+        with:
+          name: savestate-sbom-${{ runner.arch }}
+          path: artifacts/sbom/
+          if-no-files-found: error
+          retention-days: 7
       - name: Package verified image and deployment manifest
         if: github.event_name == 'workflow_dispatch' && inputs.package
         run: sh scripts/package-image.sh
