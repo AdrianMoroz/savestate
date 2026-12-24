@@ -13,9 +13,9 @@ jobs:
       matrix:
         include:
           - variant: scratch
-            database: postgres:17.12-alpine3.25
+            database: postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
           - variant: distroless
-            database: postgres:17.12-trixie
+            database: postgres:17.12-alpine3.25@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     env:
       OBS_IMAGE: preservation-observatory:study
       COMPOSE_FILE: compose.yaml:compose.study.yaml
@@ -28,25 +28,38 @@ jobs:
         id: checkout
         with:
           persist-credentials: false
-      - name: Resolve database candidate and record provenance
+      - name: Patch Alpine database and remove unused root-switching utility
         id: db
         run: |
           set -euo pipefail
           docker pull "$DB_CANDIDATE"
-          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$DB_CANDIDATE")
-          test -n "$digest"
-          echo "Database image: $digest"
-          echo "DB_STUDY_REF=$digest" >> "$GITHUB_ENV"
-          printf 'services:\n  db:\n    image: "%s"\n' "$digest" > compose.study.yaml
-          docker image inspect --format 'Database size_bytes={{.Size}}' "$digest"
+          echo "Database base: $DB_CANDIDATE"
+          cat > Dockerfile.db-study <<'DOCKER'
+          ARG DB_BASE
+          FROM ${DB_BASE}
+          USER root
+          # Retain Alpine's signed package repositories, update installed packages.
+          RUN apk upgrade --no-cache && rm /usr/local/bin/gosu \
+              && install -d -m 0700 -o postgres -g postgres "$PGDATA" \
+              && install -d -m 3777 -o postgres -g postgres /run/postgresql \
+              && apk info -v
+          # The upstream entrypoint skips its gosu branch when not started as root.
+          USER 70:70
+          DOCKER
+          docker build --progress=plain --build-arg "DB_BASE=$DB_CANDIDATE" -f Dockerfile.db-study -t savestate-postgres:study .
+          db=savestate-postgres:study
+          docker run --rm --entrypoint /bin/sh "$db" -ec 'test "$(id -u)" = 70; test "$(id -g)" = 70; test ! -e /usr/local/bin/gosu; test -w "$PGDATA"; test -w /run/postgresql; postgres --version'
+          echo "DB_STUDY_REF=$db" >> "$GITHUB_ENV"
+          printf 'services:\n  db:\n    image: "%s"\n    user: "70:70"\n    cap_drop: [ALL]\n' "$db" > compose.study.yaml
+          docker image inspect --format 'Database size_bytes={{.Size}} image_id={{.Id}}' "$db"
       - name: Build runtime candidate
         id: app
         if: always() && steps.checkout.outcome == 'success'
         run: |
           set -euo pipefail
           if [ "$VARIANT" = distroless ]; then
-            docker pull gcr.io/distroless/cc-debian13:nonroot
-            export RUNTIME_REF=$(docker image inspect --format '{{index .RepoDigests 0}}' gcr.io/distroless/cc-debian13:nonroot)
+            export RUNTIME_REF=gcr.io/distroless/cc-debian13@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
+            docker pull "$RUNTIME_REF"
             echo "Runtime base: $RUNTIME_REF"
           fi
           python3 - <<'PY'
@@ -61,8 +74,8 @@ jobs:
               build = """RUN apt-get update && apt-get install -y --no-install-recommends musl-tools binutils && rm -rf /var/lib/apt/lists/*
           RUN rustup target add x86_64-unknown-linux-musl
           RUN dpkg-query -W musl musl-dev musl-tools && rustc --version
-          RUN CC_x86_64_unknown_linux_musl=musl-gcc CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target x86_64-unknown-linux-musl
-          RUN readelf -l /build/target/x86_64-unknown-linux-musl/release/preservation-observatory > /tmp/elf-program && readelf -d /build/target/x86_64-unknown-linux-musl/release/preservation-observatory > /tmp/elf-dynamic && ! grep -q INTERP /tmp/elf-program && ! grep -q NEEDED /tmp/elf-dynamic"""
+          RUN CC_x86_64_unknown_linux_musl=musl-gcc RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=yes" cargo build --release --locked --target x86_64-unknown-linux-musl
+          RUN readelf -W -h /build/target/x86_64-unknown-linux-musl/release/preservation-observatory && readelf -W -l /build/target/x86_64-unknown-linux-musl/release/preservation-observatory > /tmp/elf-program && readelf -W -d /build/target/x86_64-unknown-linux-musl/release/preservation-observatory > /tmp/elf-dynamic && cat /tmp/elf-program /tmp/elf-dynamic && ! grep -q INTERP /tmp/elf-program && ! grep -q NEEDED /tmp/elf-dynamic"""
               assert original.count("RUN cargo build --release --locked") == 1
               original = original.replace("RUN cargo build --release --locked", build)
               original = original.replace("/build/target/release/", "/build/target/x86_64-unknown-linux-musl/release/")
@@ -78,6 +91,14 @@ jobs:
           python3 scripts/init-env.py
           docker compose config --quiet
           docker compose up --no-build -d
+          python3 scripts/compose-smoke.py
+          docker compose exec -T db sh -ec 'test "$(id -u)" = 70; test ! -e /usr/local/bin/gosu; test "$(grep "^Uid:" /proc/1/status | tr -s "[:blank:]" " " | cut -d " " -f2)" = 70'
+          docker compose restart db
+          for i in $(seq 1 30); do
+            if docker compose exec -T db pg_isready -h 127.0.0.1 -U observatory_admin -d observatory; then break; fi
+            sleep 2
+          done
+          docker compose exec -T db pg_isready -h 127.0.0.1 -U observatory_admin -d observatory
           python3 scripts/compose-smoke.py
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         if: success()
