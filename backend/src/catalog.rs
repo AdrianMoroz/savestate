@@ -554,6 +554,17 @@ fn valid_qid(q: &str) -> bool {
         .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
 }
 
+fn sha256_hex(data: &[u8]) -> Result<String> {
+    use std::fmt::Write as _;
+
+    let digest = Sha256::digest(data);
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest.iter() {
+        write!(&mut hex, "{byte:02x}")?;
+    }
+    Ok(hex)
+}
+
 impl Catalog {
     pub fn from_dir(dir: &Path) -> Result<Self> {
         let sources: SourceExport = read_json(&dir.join("records.json"))?;
@@ -720,14 +731,11 @@ impl Catalog {
             }
         }
         entries.sort_by_key(|e| e.record.source_row);
-        let id = format!(
-            "{:x}",
-            Sha256::digest(serde_json::to_vec(&(
-                &manifest,
-                &profile_manifest,
-                &entries
-            ))?)
-        );
+        let id = sha256_hex(&serde_json::to_vec(&(
+            &manifest,
+            &profile_manifest,
+            &entries,
+        ))?)?;
         let by_id = entries
             .iter()
             .enumerate()
@@ -782,5 +790,22 @@ impl Catalog {
             bail!("stored catalog checksum mismatch");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sha256_hex;
+
+    #[test]
+    fn sha256_hex_preserves_lowercase_and_zero_padding() {
+        assert_eq!(
+            sha256_hex(b"abc").unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            sha256_hex(b"").unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
     }
 }
