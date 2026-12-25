@@ -15,7 +15,7 @@ cargo run --locked -- serve --demo
 ```
 
 Open http://127.0.0.1:8080. The demo exposes a read-only public catalogue from bundled JSON.
-To rebuild frontend: Node 22.18+ and `cd frontend && npm ci && npm run build`.
+To rebuild frontend: Node 26.15.1 (see `frontend/.node-version`) and `cd frontend && npm ci && npm run build`.
 
 ## Start the restricted PostgreSQL deployment
 
@@ -178,7 +178,7 @@ npm run test:e2e
 
 Set OBS_BASE_URL for a different address, or CHROMIUM_EXECUTABLE for an existing
 compatible local Chromium binary. GitHub Actions uses Playwright's own browser.
-The local verification used Node 24 and Debian Chromium 156; CI uses pinned Node 22.24.0.
+The local verification used Node 24 and Debian Chromium 156; CI now uses pinned Node 26.15.1, matching the Docker build stage.
 
 ### GitHub
 Create an empty repository when ready, then initialize and push the source:
