@@ -7,7 +7,7 @@ case "$arch" in amd64|arm64) ;; *) echo "Unsupported image architecture" >&2; ex
 dest="artifacts/observatory-v0.5-$arch"
 mkdir -p "$dest"
 trap 'rm -f "$dest/image.tar.tmp" "$dest/image.tar.gz.tmp"' EXIT
-docker save preservation-observatory:0.5 preservation-observatory-postgres:17.12 -o "$dest/image.tar.tmp"
+docker save preservation-observatory:0.5 preservation-observatory-postgres:19.0 -o "$dest/image.tar.tmp"
 gzip -n -c "$dest/image.tar.tmp" > "$dest/image.tar.gz.tmp"
 mv "$dest/image.tar.gz.tmp" "$dest/image.tar.gz"
 rm "$dest/image.tar.tmp"
