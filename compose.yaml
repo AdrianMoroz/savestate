@@ -11,7 +11,7 @@ x-app: &app
   pids_limit: 128
 services:
   db:
-    image: "${OBS_DB_IMAGE:-preservation-observatory-postgres:17.12}"
+    image: "${OBS_DB_IMAGE:-preservation-observatory-postgres:19.0}"
     build: {context: ., dockerfile: Dockerfile.postgres}
     user: "70:70"
     cap_drop: [ALL]
@@ -22,7 +22,7 @@ services:
       APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Set a unique hexadecimal reader password}
       PUBLISHER_DB_PASSWORD: ${PUBLISHER_DB_PASSWORD:?Set a unique hexadecimal publisher password}
     volumes:
-      - pgdata_v05_alpine:/var/lib/postgresql/data
+      - pgdata_v19_alpine:/var/lib/postgresql
       - ./deploy/bootstrap-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U observatory_admin -d observatory"]
@@ -79,4 +79,4 @@ networks:
     internal: true
   edge:
 volumes:
-  pgdata_v05_alpine:
+  pgdata_v19_alpine:
