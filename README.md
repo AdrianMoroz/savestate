@@ -34,8 +34,7 @@ Do not publish database ports, commit credentials or paste them into issue track
 Compose stores runtime credentials in service environments; administrators with Docker
 access can see them. For a managed production environment, migrate to a secret manager.
 
-The hardened Alpine stack uses a NEW named volume `pgdata_v05_alpine` rather than
-silently reusing a Debian volume with different ownership or locale settings. It will seed the bundled snapshot. If you have existing custom
+The PostgreSQL 19 Alpine stack uses a NEW named volume `pgdata_v19_alpine` rather than reusing PostgreSQL 17 or earlier data directories. It will seed the bundled snapshot on a fresh install. PostgreSQL 17 installations must follow the logical backup/restore procedure in [DEPLOYMENT.md](DEPLOYMENT.md#upgrade-postgresql-17-to-19) before starting the app; the old volume is not automatically attached. If you have existing custom
 publications, back them up before upgrading and plan an explicit restore/migration.
 Existing volumes are not deleted or migrated automatically. Never use `docker compose down -v` against valuable data.
 
